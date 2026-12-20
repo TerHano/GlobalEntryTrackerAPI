@@ -106,7 +106,7 @@ public class UserBusiness(
         var trackersForUser = await trackedLocationRepository.GetTrackedLocationsForUser(userId);
         var numOfTrackers = trackersForUser.Count;
         var userRoles = await userRoleRepository.GetUserRoleByUserId(userId);
-        var maxTrackers = userRoles.Max(x => x.MaxTrackers);
+        var maxTrackers = userRoles.Select(x => x.MaxTrackers).DefaultIfEmpty(0).Max();
         var permissions = new PermissionsDto
         {
             CanCreateTracker = numOfTrackers < maxTrackers

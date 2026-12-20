@@ -13,7 +13,12 @@ public class NotificationManagerService(
     UserNotificationRepository userNotificationRepository,
     IServiceProvider serviceProvider)
 {
-    public async Task SendAppointmentAvailableNotifications(
+    /// <summary>
+    ///     Sends the alert on every enabled channel that is under its daily cap. Channel failures are
+    ///     logged, not thrown.
+    /// </summary>
+    /// <returns>True if at least one channel delivered the alert.</returns>
+    public async Task<bool> SendAppointmentAvailableNotifications(
         List<LocationAppointmentDto> locationAppointments,
         AppointmentLocationEntity appointmentLocation, string userId,
         NotificationDeliveryContext deliveryContext)
@@ -24,34 +29,34 @@ public class NotificationManagerService(
         var discordSettings = userNotification.DiscordNotificationSettings;
         var emailSettings = userNotification.EmailNotificationSettings;
 
-        bool discordAllowed = IsWithinDailyLimit(discordSettings);
-        bool emailAllowed = IsWithinDailyLimit(emailSettings);
+        var discordAllowed = IsWithinDailyLimit(discordSettings);
+        var emailAllowed = IsWithinDailyLimit(emailSettings);
 
-        var notificationTasks = new List<Task>();
+        var discordTask = discordAllowed
+            ? SendNotificationForService(NotificationServiceType.Discord, locationAppointments,
+                appointmentLocation, discordSettings, deliveryContext, userId)
+            : Task.FromResult(false);
+        var emailTask = emailAllowed
+            ? SendNotificationForService(NotificationServiceType.Email, locationAppointments,
+                appointmentLocation, emailSettings, deliveryContext, userId)
+            : Task.FromResult(false);
 
-        if (discordAllowed)
-            notificationTasks.Add(
-                SendNotificationForService(
-                    NotificationServiceType.Discord, locationAppointments,
-                    appointmentLocation, discordSettings, deliveryContext));
+        await Task.WhenAll(discordTask, emailTask);
+        var discordSent = discordTask.Result;
+        var emailSent = emailTask.Result;
 
-        if (emailAllowed)
-            notificationTasks.Add(
-                SendNotificationForService(NotificationServiceType.Email,
-                    locationAppointments, appointmentLocation,
-                    userNotification.EmailNotificationSettings, deliveryContext));
-
-        await Task.WhenAll(notificationTasks);
-
-        if (discordAllowed && discordSettings != null)
+        // Only count messages that actually went out against the daily cap.
+        if (discordSent && discordSettings != null)
             IncrementDailyCount(discordSettings);
-        if (emailAllowed && emailSettings != null)
+        if (emailSent && emailSettings != null)
             IncrementDailyCount(emailSettings);
 
-        if (discordAllowed || emailAllowed)
+        if (discordSent || emailSent)
             await userNotificationRepository.UpdateChannelNotificationCounts(
-                discordAllowed ? discordSettings : null,
-                emailAllowed ? emailSettings : null);
+                discordSent ? discordSettings : null,
+                emailSent ? emailSettings : null);
+
+        return discordSent || emailSent;
     }
 
     public async Task SendTestMessageForService<T>(NotificationServiceType notificationServiceType,
@@ -85,20 +90,33 @@ public class NotificationManagerService(
         settings.DailyNotificationCount++;
     }
 
-    private async Task SendNotificationForService<T>(NotificationServiceType serviceType,
+    /// <returns>True if the channel delivered the message; false if it failed.</returns>
+    private async Task<bool> SendNotificationForService<T>(NotificationServiceType serviceType,
         List<LocationAppointmentDto> locationAppointments,
         AppointmentLocationEntity locationInformation, T userNotificationSettings,
-        NotificationDeliveryContext deliveryContext)
+        NotificationDeliveryContext deliveryContext, string userId)
     {
         var service = GetNotificationInstanceForService(serviceType);
         if (service == null)
         {
             logger.LogError("Service not found");
-            return;
+            return false;
         }
 
-        await service.SendNotification(locationAppointments, locationInformation,
-            userNotificationSettings, deliveryContext);
+        try
+        {
+            await service.SendNotification(locationAppointments, locationInformation,
+                userNotificationSettings, deliveryContext);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            // A dead webhook or SMTP failure is a per-user, per-channel problem. Swallow it here so
+            // the user's other channel still counts and the rest of the batch carries on.
+            logger.LogError(ex, "{Channel} notification failed for user {UserId}", serviceType,
+                userId);
+            return false;
+        }
     }
 
     private INotificationService? GetNotificationInstanceForService(

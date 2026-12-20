@@ -58,7 +58,7 @@ public class UserAppointmentTrackerBusiness(
     public async Task<int> CreateTrackerForUser(CreateTrackerForUserRequest request, string userId)
     {
         var userRoles = await userRoleRepository.GetUserRoleByUserId(userId);
-        var maxTrackers = userRoles.Max(x => x.MaxTrackers);
+        var maxTrackers = userRoles.Select(x => x.MaxTrackers).DefaultIfEmpty(0).Max();
         var trackedLocationsForUser =
             await trackedLocationForUserRepository.GetTrackedLocationsForUser(userId);
         if (await DoesUserAlreadyHaveTrackerForLocationAndNotificationType(

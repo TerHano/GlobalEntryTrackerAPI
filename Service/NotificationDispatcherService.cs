@@ -51,6 +51,7 @@ public class NotificationDispatcherService(
         var profilesByUserId = userProfiles.ToDictionary(x => x.UserId);
 
         var notifiedProfiles = new List<UserProfileEntity>();
+        var notifiedTrackers = new List<TrackedLocationForUserEntity>();
         foreach (var trackedLocationForUser in trackersForLocation)
         {
             if (!profilesByUserId.TryGetValue(trackedLocationForUser.UserId, out var userProfile))
@@ -78,10 +79,27 @@ public class NotificationDispatcherService(
                     trackedLocationForUser);
             if (validAppointments.Count == 0) continue;
 
-            await notificationManagerService.SendAppointmentAvailableNotifications(
-                validAppointments,
-                locationInformation, trackedLocationForUser.UserId,
-                BuildDeliveryContext(role));
+            bool delivered;
+            try
+            {
+                delivered = await notificationManagerService.SendAppointmentAvailableNotifications(
+                    validAppointments,
+                    locationInformation, trackedLocationForUser.UserId,
+                    BuildDeliveryContext(role));
+            }
+            catch (Exception ex)
+            {
+                // One user's failure (missing settings, DB hiccup) must not stop everyone else at
+                // this location from being notified, nor lose the cooldowns already earned.
+                logger.LogError(ex,
+                    "Failed to notify user {UserId} for tracker {TrackerId}, continuing with batch",
+                    trackedLocationForUser.UserId, trackedLocationForUser.Id);
+                continue;
+            }
+
+            // Nothing reached the user (no enabled channel, daily cap hit, or every channel
+            // failed): leave them due and leave LastSeen alone so they are tried again next scan.
+            if (!delivered) continue;
 
             // Only users who actually received a notification start a new cooldown. Users who were
             // due but had nothing released to them stay due, so they are not skipped for a cycle.
@@ -90,10 +108,11 @@ public class NotificationDispatcherService(
 
             trackedLocationForUser.LastSeenEarliestAppointment =
                 validAppointments.FirstOrDefault()?.StartTimestamp.ToUniversalTime();
+            notifiedTrackers.Add(trackedLocationForUser);
         }
 
         await userProfileRepository.UpdateNextNotificationTimes(notifiedProfiles);
-        await trackedLocationForUserRepository.UpdateTrackers(trackersForLocation);
+        await trackedLocationForUserRepository.UpdateLastSeenEarliestAppointments(notifiedTrackers);
     }
 
     /// <summary>
