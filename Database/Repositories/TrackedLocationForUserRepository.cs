@@ -104,20 +104,24 @@ public class TrackedLocationForUserRepository(
     }
 
     /// <summary>
-    ///     Updates a list of tracked locations.
+    ///     Persists <see cref="TrackedLocationForUserEntity.LastSeenEarliestAppointment" /> for the
+    ///     given trackers, and nothing else.
+    ///     The trackers usually arrive with their User / UserProfile graph loaded. Using
+    ///     Update/UpdateRange here would write that whole (stale) graph back, including the user's
+    ///     NextNotificationAt, which silently undid the notification cooldown.
     /// </summary>
-    public async Task UpdateTrackers(List<TrackedLocationForUserEntity> trackedLocations)
+    public async Task UpdateLastSeenEarliestAppointments(
+        List<TrackedLocationForUserEntity> trackedLocations)
     {
-        try
+        if (trackedLocations.Count == 0) return;
+        await using var context = await contextFactory.CreateDbContextAsync();
+        foreach (var tracker in trackedLocations)
         {
-            await using var context = await contextFactory.CreateDbContextAsync();
-            context.UserTrackedLocations.UpdateRange(trackedLocations);
-            await context.SaveChangesAsync();
-        }
-        catch (DbUpdateException ex)
-        {
-            logger.LogError(ex.Message);
-            throw new DbUpdateException("Failed to update tracker for user", ex);
+            var lastSeen = tracker.LastSeenEarliestAppointment;
+            await context.UserTrackedLocations
+                .Where(x => x.Id == tracker.Id)
+                .ExecuteUpdateAsync(s =>
+                    s.SetProperty(x => x.LastSeenEarliestAppointment, lastSeen));
         }
     }
 

@@ -121,10 +121,9 @@ public class SubscriptionBusiness(
         var service = new SubscriptionService();
         var subscription = await service.GetAsync(userCustomer.SubscriptionId);
         //User has a valid and active subscription
-        if (subscription.Status.Equals("active") || subscription.Status.Equals(
-                "trialing"))
+        if (IsSubscriptionActive(subscription.Status))
         {
-            await userRoleRepository.AddEditRoleForUser(userId, Role.Subscriber);
+            await GrantSubscriberRole(userId);
             return true;
         }
 
@@ -303,7 +302,7 @@ public class SubscriptionBusiness(
                     if (IsSubscriptionActive(subscriptionEvent.Status))
                         await ActivateSubscriptionForUser(userId);
                     else
-                        await userRoleRepository.RemoveRoleForUser(userId, Role.Subscriber);
+                        await RevokeSubscriberRole(userId);
 
                     break;
                 }
@@ -391,7 +390,7 @@ public class SubscriptionBusiness(
                             invoice.CustomerId);
                     if (userCustomer == null) break;
 
-                    await userRoleRepository.RemoveRoleForUser(userCustomer.UserId, Role.Subscriber);
+                    await RevokeSubscriberRole(userCustomer.UserId);
                     break;
                 }
                 case EventTypes.CustomerSubscriptionDeleted:
@@ -410,7 +409,7 @@ public class SubscriptionBusiness(
                         break;
                     }
 
-                    await userRoleRepository.RemoveRoleForUser(userId, Role.Subscriber);
+                    await RevokeSubscriberRole(userId);
 
                     var deletedUserCustomer =
                         await userCustomerRepository.GetCustomerDetailsForUser(userId);
@@ -456,7 +455,7 @@ public class SubscriptionBusiness(
 
     private async Task ActivateSubscriptionForUser(string userId)
     {
-        await userRoleRepository.AddEditRoleForUser(userId, Role.Subscriber);
+        if (!await GrantSubscriberRole(userId)) return;
 
         var user = await userProfileRepository.GetUserProfileById(userId, true);
         if (user == null)
@@ -465,9 +464,11 @@ public class SubscriptionBusiness(
             return;
         }
 
+        // Shorten the cooldown to the Subscriber interval straight away. Persist only that column:
+        // the profile carries its User/roles graph, which UpdateUserProfile would write back too.
         var roles = roleManager.Roles.ToList();
         userRoleService.UpdateNextNotificationTimeForUser(user, roles);
-        await userProfileRepository.UpdateUserProfile(user);
+        await userProfileRepository.UpdateNextNotificationTimes([user]);
     }
 
     private async Task<string?> ResolveUserId(Subscription subscription)
@@ -702,9 +703,8 @@ public class SubscriptionBusiness(
                 userId);
         }
 
-        // CustomerSubscriptionDeleted webhook will also fire and remove the role,
-        // but we remove it here too so the downgrade is immediate.
-        await userRoleRepository.RemoveRoleForUser(userId, Role.Subscriber);
+        // The CustomerSubscriptionDeleted webhook will also fire, but set Free here so the
+        // downgrade is immediate. This is an explicit admin action, so it replaces any role.
         await userRoleRepository.AddEditRoleForUser(userId, Role.Free);
 
         logger.LogInformation("User {UserId} has been downgraded to Free", userId);
@@ -737,13 +737,14 @@ public class SubscriptionBusiness(
     public async Task<bool> SyncUserSubscriptionRole(string userId)
     {
         var userRoles = await userRoleRepository.GetUserRoleByUserId(userId);
-        var isAdmin = userRoles.Any(x =>
-            string.Equals(x.Code, Role.Admin.GetCode(), StringComparison.OrdinalIgnoreCase));
+        // Admin and Friends & Family are granted by hand, not by Stripe. Reconciliation must never
+        // replace them (users hold exactly one role, so assigning Free/Subscriber would wipe them).
+        var isPrivileged = IsPrivileged(userRoles);
 
         var userCustomer = await userCustomerRepository.GetCustomerDetailsForUser(userId);
         if (userCustomer == null || string.IsNullOrWhiteSpace(userCustomer.SubscriptionId))
         {
-            if (!isAdmin)
+            if (!isPrivileged)
                 await userRoleRepository.AddEditRoleForUser(userId, Role.Free);
             return false;
         }
@@ -756,8 +757,10 @@ public class SubscriptionBusiness(
         }
         catch (StripeException ex)
         {
+            // Could be a transient outage or rate limit: don't demote a paying user because Stripe
+            // was unreachable. Only repair users who have no role at all.
             logger.LogError(ex, "Stripe API error when syncing subscription role for user {UserId}", userId);
-            if (!isAdmin)
+            if (userRoles.Count == 0)
                 await userRoleRepository.AddEditRoleForUser(userId, Role.Free);
             return false;
         }
@@ -765,19 +768,61 @@ public class SubscriptionBusiness(
         if (subscription == null)
         {
             logger.LogWarning("Stripe subscription not found for user {UserId}", userId);
-            if (!isAdmin)
+            if (!isPrivileged)
                 await userRoleRepository.AddEditRoleForUser(userId, Role.Free);
             return false;
         }
 
         if (IsSubscriptionActive(subscription.Status))
         {
-            await userRoleRepository.AddEditRoleForUser(userId, Role.Subscriber);
+            if (!isPrivileged)
+                await userRoleRepository.AddEditRoleForUser(userId, Role.Subscriber);
             return true;
         }
 
-        if (!isAdmin)
+        if (!isPrivileged)
             await userRoleRepository.AddEditRoleForUser(userId, Role.Free);
         return false;
+    }
+
+    private static bool IsPrivileged(IEnumerable<RoleEntity> roles)
+    {
+        return roles.Any(x =>
+            string.Equals(x.Code, Role.Admin.GetCode(), StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(x.Code, Role.FriendsFamily.GetCode(), StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    ///     Makes the user a Subscriber, unless they hold a hand-granted role (Admin, Friends &amp;
+    ///     Family) that already outranks it. Users hold exactly one role, so assigning Subscriber
+    ///     would otherwise strip those.
+    /// </summary>
+    /// <returns>True if the role was set to Subscriber.</returns>
+    private async Task<bool> GrantSubscriberRole(string userId)
+    {
+        var roles = await userRoleRepository.GetUserRoleByUserId(userId);
+        if (IsPrivileged(roles))
+        {
+            logger.LogInformation(
+                "User {UserId} has a privileged role; not replacing it with Subscriber", userId);
+            return false;
+        }
+
+        await userRoleRepository.AddEditRoleForUser(userId, Role.Subscriber);
+        return true;
+    }
+
+    /// <summary>
+    ///     Moves a Subscriber back to Free when their subscription lapses. Other roles are left
+    ///     alone. Never leaves the user without a role, which breaks tracker limits and alerts.
+    /// </summary>
+    private async Task RevokeSubscriberRole(string userId)
+    {
+        var roles = await userRoleRepository.GetUserRoleByUserId(userId);
+        var isSubscriber = roles.Any(x =>
+            string.Equals(x.Code, Role.Subscriber.GetCode(), StringComparison.OrdinalIgnoreCase));
+        if (!isSubscriber && roles.Count > 0) return;
+
+        await userRoleRepository.AddEditRoleForUser(userId, Role.Free);
     }
 }

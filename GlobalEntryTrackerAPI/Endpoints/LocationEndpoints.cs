@@ -32,14 +32,16 @@ public static class LocationEndpoints
                     return Results.Created($"/locations/{appointmentLocationDto.Id}",
                         appointmentLocationDto);
                 })
-            .RequireAuthorization()
+            .RequireAuthorization("Admin")
             .WithTags("Location")
             .WithName("CreateLocation")
             .WithSummary("Create a new appointment location")
-            .WithDescription("Creates a new appointment location for the authenticated user.")
+            .WithDescription(
+                "Creates a new appointment location. Locations are shared by all users, so this requires Admin authorization.")
             .Accepts<AppointmentLocationDto>("application/json")
             .Produces<ApiResponse<AppointmentLocationDto>>(StatusCodes.Status201Created)
-            .Produces<ApiResponse<object>>(StatusCodes.Status401Unauthorized);
+            .Produces<ApiResponse<object>>(StatusCodes.Status401Unauthorized)
+            .Produces<ApiResponse<object>>(StatusCodes.Status403Forbidden);
 
         app.MapGet("/api/v1/location/states",
                 async (AppointmentLocationBusiness appointmentLocationBusiness) =>
