@@ -171,7 +171,7 @@ The seeder follows clean architecture principles:
 - Notification types (Weekend and Soonest) are seeded based on the NotificationType enum
 - Admin user seeding checks if the user already exists by email and skips creation if found
 - Admin user's email is automatically confirmed upon creation
-- Admin role must exist in the database before seeding an admin user (roles are seeded on app startup)
+- Admin role must exist in the database before seeding an admin user (run `--seed-roles` first; the API does not seed roles on startup)
 - All string fields are trimmed and truncated to match database column constraints
 - Stripe catalog seeding is intended for subscription plan metadata (`PlanOptions`), not live subscription state
 - Stripe subscriber backfill should be used as a one-time migration/recovery utility; webhook sync remains the long-term
