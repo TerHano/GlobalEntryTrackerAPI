@@ -162,8 +162,13 @@ public static class EntryAlertIdentityApiEndpointRouteBuilderExtension
                 await signInManager.SignOutAsync();
                 return Results.Ok();
             })
-            .WithOpenApi()
-            .RequireAuthorization();
+            .RequireAuthorization()
+            .WithTags("Authentication")
+            .WithName("SignOut")
+            .WithSummary("Sign the current user out")
+            .WithDescription("Clears the authentication cookie.")
+            .Produces<ApiResponse<object>>()
+            .Produces<ApiResponse<object>>(StatusCodes.Status401Unauthorized);
 
         routeGroup.MapPost("/refresh",
             async Task<Results<Ok<AccessTokenResponse>, UnauthorizedHttpResult, SignInHttpResult,

@@ -119,7 +119,7 @@ stripe listen --forward-to localhost:5145/webhook/v1/payment-success
 
 ## Docker
 
-`GlobalEntryTrackerAPI/Dockerfile` is a multi-stage build (SDK 9.0 → aspnet 9.0, non-root
+`GlobalEntryTrackerAPI/Dockerfile` is a multi-stage build (SDK 10.0 → aspnet 10.0, non-root
 `$APP_UID`). Build from the repository root:
 
 ```bash
