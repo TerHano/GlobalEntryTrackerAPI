@@ -13,8 +13,8 @@ trackers, a shorter cooldown and no alert delay.
 
 | Concern            | Choice                                                                 |
 |--------------------|------------------------------------------------------------------------|
-| Runtime            | .NET 9, ASP.NET Core Minimal APIs                                      |
-| Database           | PostgreSQL via EF Core 9 (Npgsql), `IDbContextFactory` per operation   |
+| Runtime            | .NET 10 (LTS), ASP.NET Core Minimal APIs                               |
+| Database           | PostgreSQL via EF Core 10 (Npgsql), `IDbContextFactory` per operation  |
 | Auth               | ASP.NET Core Identity, cookie-based sessions                           |
 | Background work    | Quartz.NET (in-memory store)                                           |
 | Payments           | Stripe Checkout, Billing Portal and webhooks                           |
@@ -42,7 +42,7 @@ Project references flow one way: `GlobalEntryTrackerAPI → Business → Service
 
 ## Quick start (local)
 
-Prerequisites: .NET 9 SDK, Docker (for Postgres), the EF Core CLI (`dotnet tool install -g dotnet-ef`).
+Prerequisites: .NET 10 SDK, Docker (for Postgres), the EF Core CLI (`dotnet tool install -g dotnet-ef --version 10.*`).
 
 1. **Start Postgres.** `appsettings.Development.json` expects it on `localhost:5420`:
 
