@@ -261,6 +261,16 @@ builder.Services.AddIdentityApiEndpoints<UserEntity>(op =>
     .AddDefaultTokenProviders();
 var app = builder.Build();
 
+// Apply pending EF Core migrations before serving traffic (and before Quartz jobs start),
+// so a fresh database gets its schema without a manual `dotnet ef database update`.
+await using (var scope = app.Services.CreateAsyncScope())
+{
+    var dbContextFactory = scope.ServiceProvider
+        .GetRequiredService<IDbContextFactory<GlobalEntryTrackerDbContext>>();
+    await using var dbContext = await dbContextFactory.CreateDbContextAsync();
+    await dbContext.Database.MigrateAsync();
+}
+
 app.UseSerilogRequestLogging();
 
 
